@@ -1,50 +1,63 @@
 import os
+from uuid import uuid4
 
-# ВАЖНО: до импорта app, чтобы settings прочитал тестовую БД.
-# CORS_ORIGINS НЕ задаём — пусть читается из .env (иначе pydantic-settings
-# падает на парсинге list[str] из плоской строки).
-os.environ["MONGODB_DATABASE"] = "fintrack_test"
-os.environ["MONGODB_URI"] = "mongodb://127.0.0.1:27017"
+TEST_DATABASE = f"fintrack_test_{uuid4().hex}"
+os.environ.update(
+    APP_ENV="test",
+    MONGODB_URI=os.getenv("FINTRACK_TEST_MONGODB_URI", "mongodb://127.0.0.1:27017"),
+    MONGODB_DATABASE=TEST_DATABASE,
+    API_V1_PREFIX="/api/v1",
+    CORS_ORIGINS='["http://localhost:5173"]',
+    JWT_SECRET_KEY="isolated-fintrack-test-secret-0123456789abcdef",
+    JWT_ALGORITHM="HS256",
+    REDIS_URL="",
+    RATE_LIMIT_REQUESTS="100000",
+    AUTH_RATE_LIMIT_REQUESTS="100000",
+)
 
 import pytest_asyncio
-from httpx import AsyncClient, ASGITransport
 from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
 
+from app.core.config import get_settings
 from app.main import app
-from app.db import mongo as mongo_module
 
-
-def _get_db():
-    """Достаём Database из модуля mongo, не завязываясь на конкретное имя."""
-    for attr in ("db", "database"):
-        obj = getattr(mongo_module, attr, None)
-        if obj is not None:
-            return obj
-    for attr in ("get_database", "get_db"):
-        fn = getattr(mongo_module, attr, None)
-        if callable(fn):
-            return fn()
-    raise RuntimeError("Не нашли Database в app.db.mongo — поправьте _get_db()")
+TEST_PASSWORD = "TestPass123"
 
 
 @pytest_asyncio.fixture(scope="session")
-async def client():
+async def database():
+    if get_settings().mongodb_database != TEST_DATABASE:
+        raise RuntimeError("Тесты требуют отдельную тестовую БД")
     async with LifespanManager(app):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            yield ac
+        db = app.state.mongo_db
+        try:
+            yield db
+        finally:
+            await db.client.drop_database(TEST_DATABASE)
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def clean_db(client):
-    """Чистим коллекции перед каждым тестом. Стандартные категории из lifespan
-    тоже удаляются — тесты начинают с пустой БД."""
-    db = _get_db()
-    if db.name != "fintrack_test":
-        raise RuntimeError(
-            f"Тесты остановлены: недопустимая база данных '{db.name}'"
+@pytest_asyncio.fixture
+async def bare_client(database):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
+@pytest_asyncio.fixture
+async def make_user(bare_client):
+    async def create():
+        email = f"test-{uuid4().hex}@example.com"
+        response = await bare_client.post(
+            "/api/v1/auth/register", json={"email": email, "password": TEST_PASSWORD}
         )
-    
-    await db.categories.delete_many({})
-    await db.transactions.delete_many({})
-    yield
+        assert response.status_code == 201, response.text
+        tokens = response.json()
+        return email, tokens, {"Authorization": f"Bearer {tokens['access_token']}"}
+    return create
+
+
+@pytest_asyncio.fixture
+async def client(bare_client, make_user):
+    _, _, headers = await make_user()
+    bare_client.headers.update(headers)
+    return bare_client

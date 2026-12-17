@@ -1,17 +1,24 @@
 
 from pymongo import ASCENDING, DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import OperationFailure
 
 
 async def create_indexes(database: AsyncDatabase) -> None:
     """Создаёт индексы для коллекций FinTrack."""
 
-    # Запрещаем повторение нормализованных названий категорий.
+    await database.users.create_index("email", unique=True, name="uq_users_email")
     await database.categories.create_index(
-        [("name_normalized", ASCENDING)],
+        [("user_id", ASCENDING), ("name_normalized", ASCENDING)],
         unique=True,
-        name="uq_categories_name_normalized",
+        partialFilterExpression={"user_id": {"$type": "objectId"}, "archived": False},
+        name="uq_categories_active_user_name",
     )
+    try:
+        await database.categories.drop_index("uq_categories_name_normalized")
+    except OperationFailure as exc:
+        if exc.code not in (26, 27):  # NamespaceNotFound / IndexNotFound
+            raise
 
     # Ключ стандартной категории должен быть уникальным.
     # Пользовательские категории могут иметь default_key=None.
@@ -27,27 +34,34 @@ async def create_indexes(database: AsyncDatabase) -> None:
     # Сортировка операций по дате и времени создания.
     await database.transactions.create_index(
         [
+            ("user_id", ASCENDING),
             ("date", DESCENDING),
             ("created_at", DESCENDING),
+            ("_id", DESCENDING),
         ],
-        name="ix_transactions_date_created",
+        name="ix_transactions_owner_date",
     )
 
     # Фильтрация операций по типу и периоду.
     await database.transactions.create_index(
         [
+            ("user_id", ASCENDING),
             ("type", ASCENDING),
             ("date", DESCENDING),
             ("created_at", DESCENDING),
+            ("_id", DESCENDING),
         ],
-        name="ix_transactions_type_date_created",
+        name="ix_transactions_owner_type_date",
     )
 
     # Фильтрация операций по категории и дате.
     await database.transactions.create_index(
         [
+            ("user_id", ASCENDING),
             ("category_id", ASCENDING),
             ("date", DESCENDING),
+            ("created_at", DESCENDING),
+            ("_id", DESCENDING),
         ],
-        name="ix_transactions_category_date",
+        name="ix_transactions_owner_category_date",
     )

@@ -57,10 +57,10 @@ async def seed_categories(database: AsyncDatabase) -> None:
                 "$setOnInsert": {
                     **category,
                     "name_normalized": category["name"].casefold(),
-                    "is_default": True,
                     "created_at": now,
                     "updated_at": now,
-                }
+                },
+                "$set": {"is_default": True, "user_id": None, "archived": False},
             },
             upsert=True,
             return_document=ReturnDocument.AFTER,

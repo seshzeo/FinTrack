@@ -3,6 +3,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.core.auth import get_current_user
 from app.db.mongo import get_database
 from app.modules.transactions.schemas import (
     TransactionCreate,
@@ -31,10 +32,12 @@ async def get_transactions(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     database: AsyncDatabase = Depends(get_database),
+    user: dict = Depends(get_current_user),
 ):
     try:
         items, total = await list_transaction_items(
             database,
+            user_id=user["_id"],
             transaction_type=type,
             category_id=category_id,
             date_from=date_from,
@@ -54,9 +57,10 @@ async def get_transactions(
 async def create_transaction_endpoint(
     payload: TransactionCreate,
     database: AsyncDatabase = Depends(get_database),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return await create_transaction(database, payload)
+        return await create_transaction(database, user["_id"], payload)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -65,9 +69,10 @@ async def create_transaction_endpoint(
 async def get_transaction_endpoint(
     transaction_id: str,
     database: AsyncDatabase = Depends(get_database),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return await get_transaction_item(database, transaction_id)
+        return await get_transaction_item(database, user["_id"], transaction_id)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -77,9 +82,10 @@ async def update_transaction_endpoint(
     transaction_id: str,
     payload: TransactionUpdate,
     database: AsyncDatabase = Depends(get_database),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return await update_transaction(database, transaction_id, payload)
+        return await update_transaction(database, user["_id"], transaction_id, payload)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -88,9 +94,10 @@ async def update_transaction_endpoint(
 async def delete_transaction_endpoint(
     transaction_id: str,
     database: AsyncDatabase = Depends(get_database),
+    user: dict = Depends(get_current_user),
 ) -> Response:
     try:
-        await delete_transaction(database, transaction_id)
+        await delete_transaction(database, user["_id"], transaction_id)
     except LookupError as error:
         raise HTTPException(
             status_code=404,
