@@ -1,10 +1,13 @@
 
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
 
+from bson import ObjectId
 from bson.decimal128 import Decimal128
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.core.dates import to_utc
+from app.modules.categories.visibility import visible_categories
 
 def _amount(value) -> Decimal:
     """Преобразует сумму из MongoDB в Decimal."""
@@ -13,30 +16,24 @@ def _amount(value) -> Decimal:
     return Decimal(str(value))
 
 
-def _utc(value: datetime) -> datetime:
-    """Приводит дату к UTC; дату без часового пояса считает UTC."""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
 def _iso(value: datetime | None) -> str | None:
     """Возвращает дату в формате ISO 8601."""
-    return _utc(value).isoformat() if value is not None else None
+    return to_utc(value).isoformat() if value is not None else None
 
 
 async def get_statistics(
     database: AsyncDatabase,
+    user_id: ObjectId,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
 ) -> dict:
     """Считает общую статистику и распределение по категориям."""
 
     if date_from is not None:
-        date_from = _utc(date_from)
+        date_from = to_utc(date_from)
 
     if date_to is not None:
-        date_to = _utc(date_to)
+        date_to = to_utc(date_to)
 
     if (
         date_from is not None
@@ -47,7 +44,7 @@ async def get_statistics(
             "Начальная дата не может быть позже конечной даты"
         )
 
-    query = {}
+    query = {"user_id": user_id}
 
     if date_from is not None or date_to is not None:
         query["date"] = {}
@@ -58,17 +55,24 @@ async def get_statistics(
         if date_to is not None:
             query["date"]["$lte"] = date_to
 
-    cursor = database.transactions.find(query)
+    cursor = await database.transactions.aggregate([
+        {"$match": query},
+        {"$group": {
+            "_id": {"category_id": "$category_id", "type": "$type"},
+            "amount": {"$sum": "$amount"},
+            "count": {"$sum": 1},
+        }},
+    ])
     documents = await cursor.to_list(length=None)
 
     # Загружаем категории одним запросом.
     category_ids = {
-        document["category_id"]
+        document["_id"]["category_id"]
         for document in documents
     }
 
     category_documents = await database.categories.find(
-        {"_id": {"$in": list(category_ids)}}
+        {"_id": {"$in": list(category_ids)}, **visible_categories(user_id)}
     ).to_list(length=None)
 
     category_names = {
@@ -81,7 +85,7 @@ async def get_statistics(
     grouped: dict[str, dict] = {}
 
     for document in documents:
-        category_id = document["category_id"]
+        category_id = document["_id"]["category_id"]
         category_id_str = str(category_id)
         category_name = category_names.get(
             category_id,
@@ -97,7 +101,7 @@ async def get_statistics(
                 "expense": Decimal("0.00"),
             }
 
-        if document["type"] == "income":
+        if document["_id"]["type"] == "income":
             total_income += amount
             grouped[category_id_str]["income"] += amount
         else:
@@ -131,6 +135,6 @@ async def get_statistics(
         "total_income": format(total_income, ".2f"),
         "total_expense": format(total_expense, ".2f"),
         "balance": format(total_income - total_expense, ".2f"),
-        "operations_count": len(documents),
+        "operations_count": sum(document["count"] for document in documents),
         "categories": result_categories,
     }

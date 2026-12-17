@@ -1,0 +1,43 @@
+# Standalone file. Expose the loopback frontend through an HTTPS reverse proxy.
+services:
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [data]
+  backend:
+    build: ./backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--proxy-headers", "--forwarded-allow-ips", "172.31.90.10"]
+    environment:
+      APP_ENV: production
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a generated JWT_SECRET_KEY}
+      MONGODB_URI: ${MONGODB_URI:?Set the authenticated production MongoDB URI}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-fintrack}
+      CORS_ORIGINS: '[]'
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [proxy, data, egress]
+  frontend:
+    build:
+      context: ./frontend
+      target: production
+    ports: ["127.0.0.1:8080:80"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      proxy:
+        ipv4_address: 172.31.90.10
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.31.90.0/24
+  data:
+    internal: true
+  egress:

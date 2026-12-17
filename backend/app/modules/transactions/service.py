@@ -6,6 +6,8 @@ from bson import ObjectId
 from bson.decimal128 import Decimal128
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.core.dates import to_utc
+from app.modules.categories.visibility import visible_categories
 from app.modules.transactions.repository import (
     get_transaction,
     insert_transaction,
@@ -13,14 +15,6 @@ from app.modules.transactions.repository import (
     remove_transaction,
     replace_transaction,
 )
-
-
-def _to_utc(value: datetime) -> datetime:
-    """Приводит дату к UTC; даты без часового пояса считает UTC."""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-
-    return value.astimezone(timezone.utc)
 
 
 def _to_response_doc(
@@ -51,22 +45,24 @@ def _to_response_doc(
 
 async def _prepare_data(
     database: AsyncDatabase,
+    user_id: ObjectId,
     payload,
 ) -> dict:
     if not ObjectId.is_valid(payload.category_id):
         raise LookupError("Категория не найдена")
 
     category = await database.categories.find_one(
-        {"_id": ObjectId(payload.category_id)}
+        {"_id": ObjectId(payload.category_id), **visible_categories(user_id, active_only=True)}
     )
 
     if category is None:
         raise LookupError("Категория не найдена")
 
-    date = _to_utc(payload.date)
+    date = to_utc(payload.date)
     now = datetime.now(timezone.utc)
 
     return {
+        "user_id": user_id,
         "type": payload.type,
         "amount": Decimal128(payload.amount),
         "category_id": category["_id"],
@@ -79,6 +75,7 @@ async def _prepare_data(
 async def list_transaction_items(
     database: AsyncDatabase,
     *,
+    user_id: ObjectId,
     transaction_type: str | None = None,
     category_id: str | None = None,
     date_from: datetime | None = None,
@@ -92,7 +89,7 @@ async def list_transaction_items(
             raise LookupError("Категория не найдена")
 
         category = await database.categories.find_one(
-            {"_id": ObjectId(category_id)},
+            {"_id": ObjectId(category_id), **visible_categories(user_id)},
             {"_id": 1},
         )
 
@@ -100,10 +97,10 @@ async def list_transaction_items(
             raise LookupError("Категория не найдена")
 
     if date_from is not None:
-        date_from = _to_utc(date_from)
+        date_from = to_utc(date_from)
 
     if date_to is not None:
-        date_to = _to_utc(date_to)
+        date_to = to_utc(date_to)
 
     if (
         date_from is not None
@@ -116,6 +113,7 @@ async def list_transaction_items(
 
     documents, total = await list_transactions(
         database,
+        user_id=user_id,
         transaction_type=transaction_type,
         category_id=category_id,
         date_from=date_from,
@@ -131,7 +129,7 @@ async def list_transaction_items(
     }
 
     categories = await database.categories.find(
-        {"_id": {"$in": list(category_ids)}}
+        {"_id": {"$in": list(category_ids)}, **visible_categories(user_id)}
     ).to_list(length=None)
 
     categories_by_id = {
@@ -152,15 +150,16 @@ async def list_transaction_items(
 
 async def create_transaction(
     database: AsyncDatabase,
+    user_id: ObjectId,
     payload,
 ) -> dict:
-    data = await _prepare_data(database, payload)
+    data = await _prepare_data(database, user_id, payload)
     data["created_at"] = data["updated_at"]
 
     document = await insert_transaction(database, data)
 
     category = await database.categories.find_one(
-        {"_id": document["category_id"]}
+        {"_id": document["category_id"], **visible_categories(user_id)}
     )
 
     return _to_response_doc(document, category)
@@ -168,15 +167,16 @@ async def create_transaction(
 
 async def get_transaction_item(
     database: AsyncDatabase,
+    user_id: ObjectId,
     transaction_id: str,
 ) -> dict:
-    document = await get_transaction(database, transaction_id)
+    document = await get_transaction(database, user_id, transaction_id)
 
     if document is None:
         raise LookupError("Операция не найдена")
 
     category = await database.categories.find_one(
-        {"_id": document["category_id"]}
+        {"_id": document["category_id"], **visible_categories(user_id)}
     )
 
     return _to_response_doc(document, category)
@@ -184,18 +184,20 @@ async def get_transaction_item(
 
 async def update_transaction(
     database: AsyncDatabase,
+    user_id: ObjectId,
     transaction_id: str,
     payload,
 ) -> dict:
-    existing = await get_transaction(database, transaction_id)
+    existing = await get_transaction(database, user_id, transaction_id)
 
     if existing is None:
         raise LookupError("Операция не найдена")
 
-    data = await _prepare_data(database, payload)
+    data = await _prepare_data(database, user_id, payload)
 
     updated = await replace_transaction(
         database,
+        user_id,
         transaction_id,
         data,
     )
@@ -204,7 +206,7 @@ async def update_transaction(
         raise LookupError("Операция не найдена")
 
     category = await database.categories.find_one(
-        {"_id": updated["category_id"]}
+        {"_id": updated["category_id"], **visible_categories(user_id)}
     )
 
     return _to_response_doc(updated, category)
@@ -212,9 +214,10 @@ async def update_transaction(
 
 async def delete_transaction(
     database: AsyncDatabase,
+    user_id: ObjectId,
     transaction_id: str,
 ) -> None:
-    deleted = await remove_transaction(database, transaction_id)
+    deleted = await remove_transaction(database, user_id, transaction_id)
 
     if not deleted:
         raise LookupError("Операция не найдена")

@@ -1,4 +1,4 @@
-﻿
+
 async def _create_cat(client, name="Food", **extra):
     payload = {"name": name, **extra}
     r = await client.post("/api/v1/categories", json=payload)
@@ -7,10 +7,11 @@ async def _create_cat(client, name="Food", **extra):
     return body, body.get("id") or body.get("_id")
 
 
-async def test_list_empty(client):
+async def test_new_user_only_sees_default_categories(client):
     r = await client.get("/api/v1/categories")
     assert r.status_code == 200
-    assert len(r.json()) == 0
+    assert r.json()
+    assert all(category["is_default"] for category in r.json())
 
 
 async def test_create_and_get(client):

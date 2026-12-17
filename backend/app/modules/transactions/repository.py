@@ -11,6 +11,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 async def list_transactions(
     database: AsyncDatabase,
     *,
+    user_id: ObjectId,
     transaction_type: str | None = None,
     category_id: str | None = None,
     date_from: datetime | None = None,
@@ -19,7 +20,7 @@ async def list_transactions(
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
-    query: dict[str, Any] = {}
+    query: dict[str, Any] = {"user_id": user_id}
 
     if transaction_type:
         query["type"] = transaction_type
@@ -50,6 +51,7 @@ async def list_transactions(
             [
                 ("date", DESCENDING),
                 ("created_at", DESCENDING),
+                ("_id", DESCENDING),
             ]
         )
         .skip(offset)
@@ -61,13 +63,14 @@ async def list_transactions(
 
 async def get_transaction(
     database: AsyncDatabase,
+    user_id: ObjectId,
     transaction_id: str,
 ) -> dict | None:
     if not ObjectId.is_valid(transaction_id):
         return None
 
     return await database.transactions.find_one(
-        {"_id": ObjectId(transaction_id)}
+        {"_id": ObjectId(transaction_id), "user_id": user_id}
     )
 
 
@@ -78,7 +81,7 @@ async def insert_transaction(
     result = await database.transactions.insert_one(data)
 
     created = await database.transactions.find_one(
-        {"_id": result.inserted_id}
+        {"_id": result.inserted_id, "user_id": data["user_id"]}
     )
 
     if created is None:
@@ -89,6 +92,7 @@ async def insert_transaction(
 
 async def replace_transaction(
     database: AsyncDatabase,
+    user_id: ObjectId,
     transaction_id: str,
     data: dict,
 ) -> dict | None:
@@ -96,7 +100,7 @@ async def replace_transaction(
         return None
 
     return await database.transactions.find_one_and_update(
-        {"_id": ObjectId(transaction_id)},
+        {"_id": ObjectId(transaction_id), "user_id": user_id},
         {"$set": data},
         return_document=ReturnDocument.AFTER,
     )
@@ -104,13 +108,14 @@ async def replace_transaction(
 
 async def remove_transaction(
     database: AsyncDatabase,
+    user_id: ObjectId,
     transaction_id: str,
 ) -> bool:
     if not ObjectId.is_valid(transaction_id):
         return False
 
     result = await database.transactions.delete_one(
-        {"_id": ObjectId(transaction_id)}
+        {"_id": ObjectId(transaction_id), "user_id": user_id}
     )
 
     return result.deleted_count == 1
